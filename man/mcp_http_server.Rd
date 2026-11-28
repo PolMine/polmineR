@@ -12,7 +12,8 @@ mcp_http_server(
   path = "/mcp",
   token = Sys.getenv("POLMINER_MCP_TOKEN"),
   origins = NULL,
-  verbose = TRUE
+  verbose = TRUE,
+  tools = NULL
 )
 }
 \arguments{
@@ -39,6 +40,8 @@ need to send. If \code{NULL} or \code{""}, no token is required.}
 
 \item{verbose}{A \code{logical} value, whether to output status messages (to
 stderr).}
+
+\item{tools}{A \code{list} of tools, as returned by \code{mcp_tools()}.}
 }
 \value{
 Called for its side effect: the function blocks and serves requests

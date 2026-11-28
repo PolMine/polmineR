@@ -62,6 +62,14 @@
 #' To offer the tools to clients on other machines, use [mcp_http_server()]
 #' (HTTP transport) instead.
 #'
+#' Other packages can offer further tools (e.g. semantic search with
+#' polmineR.semantic): Pass the tools of polmineR and the additional tools
+#' with argument `tools`. A tool is a `list` with the name, the description,
+#' the JSON Schema of the input (`inputSchema`) and the function implementing
+#' the tool (`fn`), which is called with the arguments of the call (a `list`)
+#' and returns an object that can be serialized as JSON. The helpers in
+#' [mcp_helpers] check arguments as the tools of polmineR do.
+#'
 #' @param corpora A `character` vector with the ids of the corpora that can be
 #'   queried. If `NULL` (default), all corpora returned by [corpus()] are
 #'   available.
@@ -72,6 +80,9 @@
 #' @param input A connection to read JSON-RPC messages from. Defaults to stdin.
 #' @param output A connection to write JSON-RPC messages to. Defaults to
 #'   stdout.
+#' @param tools The tools offered: A `list` of tools, or a function that is
+#'   called with the ids of the corpora offered and returns a `list` of tools.
+#'   If `NULL` (default), the tools of polmineR (`mcp_tools(corpora)`).
 #' @return Called for its side effect. Returns `NULL` invisibly when the input
 #'   connection is closed by the client.
 #' @export mcp_server
@@ -81,10 +92,16 @@
 #' \dontrun{
 #' # Run in a terminal or from an MCP client
 #' mcp_server(corpora = c("GERMAPARLMINI", "GERMAPARL2"))
+#'
+#' # The tools of polmineR and tools of another package
+#' mcp_server(
+#'   corpora = "GERMAPARL2",
+#'   tools = function(corpora) c(mcp_tools(corpora), my_tools(corpora))
+#' )
 #' }
-mcp_server <- function(corpora = NULL, use = NULL, verbose = TRUE, input = file("stdin"), output = stdout()){
+mcp_server <- function(corpora = NULL, use = NULL, verbose = TRUE, input = file("stdin"), output = stdout(), tools = NULL){
   corpora <- mcp_corpora(corpora = corpora, use = use)
-  tools <- mcp_tools(corpora = corpora)
+  tools <- mcp_resolve_tools(tools, corpora = corpora)
 
   if (!isOpen(input)) open(input, "r")
   if (verbose) cli_alert_success(
@@ -129,6 +146,38 @@ mcp_corpora <- function(corpora = NULL, use = NULL){
 }
 
 
+# The tools of a server: argument 'tools' of mcp_server() and
+# mcp_http_server(), checked when the server starts. Returns a list of tools
+# named by the names of the tools, as required by mcp_dispatch().
+mcp_resolve_tools <- function(tools, corpora){
+  if (is.null(tools)) tools <- mcp_tools(corpora = corpora)
+  if (is.function(tools)) tools <- tools(corpora)
+  if (!is.list(tools) || length(tools) == 0L)
+    stop("'tools' needs to be a non-empty list of tools")
+
+  for (i in seq_along(tools)){
+    tool <- tools[[i]]
+    label <- if (is.list(tool) && is.character(tool[["name"]])) tool[["name"]][1] else as.character(i)
+    if (!is.list(tool))
+      stop(sprintf("tool %s needs to be a list", label))
+    if (!is.character(tool[["name"]]) || length(tool[["name"]]) != 1L || !nzchar(tool[["name"]]))
+      stop(sprintf("tool %s needs a name (a length-one character vector)", label))
+    if (!is.character(tool[["description"]]) || length(tool[["description"]]) != 1L)
+      stop(sprintf("tool '%s' needs a description (a length-one character vector)", label))
+    if (!is.list(tool[["inputSchema"]]))
+      stop(sprintf("tool '%s' needs an inputSchema (a list)", label))
+    if (!is.function(tool[["fn"]]))
+      stop(sprintf("tool '%s' needs a function (element 'fn')", label))
+  }
+  tool_names <- vapply(tools, `[[`, "name", FUN.VALUE = character(1L))
+  duplicated_names <- unique(tool_names[duplicated(tool_names)])
+  if (length(duplicated_names) > 0L)
+    stop(sprintf("tool names need to be unique: %s", paste(duplicated_names, collapse = ", ")))
+  names(tools) <- tool_names
+  tools
+}
+
+
 #' @details `mcp_process()` processes a single JSON-RPC message and returns the
 #'   JSON-RPC response as a length-one `character` vector, or `NULL` for
 #'   notifications. It is the worker of `mcp_server()` and can be used to test
@@ -146,6 +195,8 @@ mcp_corpora <- function(corpora = NULL, use = NULL){
 #'   tools = tools
 #' )
 mcp_process <- function(message, tools, verbose = FALSE){
+  # Tools are dispatched by name (tools combined with c() may lack names).
+  names(tools) <- vapply(tools, `[[`, "name", FUN.VALUE = character(1L))
   msg <- tryCatch(
     fromJSON(message, simplifyVector = FALSE),
     error = function(e) NULL
@@ -185,25 +236,10 @@ mcp_tools <- function(corpora){
     cache[[key]]
   }
 
-  get_corpus <- function(args){
-    id <- mcp_arg_chr(args, "corpus", required = TRUE)
-    if (!id %in% corpora){
-      stop(sprintf(
-        "corpus '%s' not available - available corpora: %s",
-        id, paste(corpora, collapse = ", ")
-      ))
-    }
-    corpus(id)
-  }
+  get_corpus <- function(args) mcp_get_corpus(args, corpora = corpora)
 
   get_object <- function(args, param = "subset", required = FALSE){
-    x <- get_corpus(args)
-    mcp_subcorpus(
-      x,
-      def = args[[param]],
-      regex = mcp_arg_lgl(args, "regex", default = FALSE),
-      required = required
-    )
+    mcp_get_object(args, corpora = corpora, param = param, required = required)
   }
 
   p_attr <- function(args, x){
@@ -236,30 +272,9 @@ mcp_tools <- function(corpora){
   }
 
   # JSON Schema fragments re-used by several tools
-  schema_corpus <- list(
-    type = "string", enum = as.list(corpora),
-    description = "ID of the corpus (upper case)."
-  )
-  schema_subset <- list(
-    type = "object",
-    description = paste(
-      "Restrict the analysis to a subcorpus. Keys are s-attributes (see",
-      "tool corpus_info), values are a string or an array of strings, e.g.",
-      '{"party": "SPD", "protocol_lp": ["18", "19"]}. Conditions for several',
-      "s-attributes are combined (AND). Values are matched exactly, unless",
-      "'regex' is true. Use tool s_attribute_values to look up values."
-    ),
-    additionalProperties = list(
-      anyOf = list(
-        list(type = "string"),
-        list(type = "array", items = list(type = "string"))
-      )
-    )
-  )
-  schema_regex <- list(
-    type = "boolean", default = FALSE,
-    description = "Whether values in 'subset' are regular expressions."
-  )
+  schema_corpus <- mcp_schema_corpus(corpora)
+  schema_subset <- mcp_schema_subset()
+  schema_regex <- mcp_schema_regex()
   schema_query <- list(
     type = "string",
     description = paste(
@@ -301,12 +316,7 @@ mcp_tools <- function(corpora){
       )
     )
   }
-  schema_int <- function(default, min, max, description){
-    list(
-      type = "integer", default = default, minimum = min, maximum = max,
-      description = description
-    )
-  }
+  schema_int <- mcp_schema_int
 
   tools <- list(
 
@@ -998,9 +1008,20 @@ mcp_call_tool <- function(tool, args, verbose = FALSE){
 }
 
 
-# Create a subcorpus from a JSON object with s-attributes as keys. The
-# argument is not called 'subset' to avoid masking the generic.
+#' @details `mcp_subcorpus()` creates a subcorpus from the argument `subset`
+#'   of a tool: a JSON object (a named `list`) with s-attributes as keys and a
+#'   value or an array of values. Conditions for several s-attributes are
+#'   combined (AND). If no text matches, an error is raised that tells the
+#'   model to look up values.
+#' @param x A `corpus` object.
+#' @param def The definition of the subcorpus (a named `list`), or `NULL`.
+#' @param regex A `logical` value, whether values of `def` are regular
+#'   expressions.
+#' @param required A `logical` value, whether a subcorpus needs to be defined.
+#' @export
+#' @rdname mcp_helpers
 mcp_subcorpus <- function(x, def, regex = FALSE, required = FALSE){
+  # The argument is not called 'subset' to avoid masking the generic.
   if (length(def) == 0L){
     if (required) stop("argument 'subset' is required to define a subcorpus")
     return(x)
@@ -1244,6 +1265,65 @@ mcp_json <- function(x){
   ))
 }
 
+#' Helpers for the tools of an MCP server
+#'
+#' Functions to implement tools for [mcp_server()] and [mcp_http_server()] in
+#' other packages, so that they check arguments and describe them as the tools
+#' of polmineR do. Errors raised by a tool are reported to the model, which can
+#' then correct the call.
+#'
+#' `mcp_arg_chr()`, `mcp_arg_lgl()` and `mcp_arg_int()` get an argument of a
+#' tool call as a `character` vector, a `logical` value or a non-negative
+#' `integer` value, with a default if the argument is missing.
+#'
+#' `mcp_get_corpus()` returns the `corpus` given by argument `corpus` of a tool
+#' call, if it is one of the corpora offered by the server.
+#' `mcp_get_object()` returns the corpus, or the subcorpus defined by argument
+#' `subset` (and `regex`) of a tool call (see `mcp_subcorpus()`).
+#'
+#' `mcp_schema_corpus()`, `mcp_schema_subset()`, `mcp_schema_regex()` and
+#' `mcp_schema_int()` return the JSON Schema of the arguments `corpus`,
+#' `subset`, `regex` and of an integer argument, for the `inputSchema` of a
+#' tool.
+#'
+#' @param args The arguments of a tool call, a named `list`.
+#' @param name A length-one `character` vector, the name of the argument.
+#' @param default The value returned if the argument is missing.
+#' @param max The maximum value: Larger values are reduced to `max`.
+#' @param corpora A `character` vector with the ids of the corpora offered.
+#' @param param A length-one `character` vector, the name of the argument
+#'   defining a subcorpus.
+#' @param min,description Minimum value and description of an integer
+#'   argument.
+#' @return See details.
+#' @keywords internal
+#' @export
+#' @rdname mcp_helpers
+#' @name mcp_helpers
+#' @examples
+#' tool <- list(
+#'   name = "size",
+#'   description = "Size of a corpus or subcorpus (number of tokens).",
+#'   inputSchema = list(
+#'     type = "object",
+#'     properties = list(
+#'       corpus = mcp_schema_corpus("GERMAPARLMINI"),
+#'       subset = mcp_schema_subset(),
+#'       regex = mcp_schema_regex()
+#'     ),
+#'     required = list("corpus")
+#'   ),
+#'   fn = function(args){
+#'     x <- mcp_get_object(args, corpora = "GERMAPARLMINI")
+#'     list(size = size(x))
+#'   }
+#' )
+#' tools <- c(mcp_tools("GERMAPARLMINI"), list(tool))
+#' mcp_process(
+#'   '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"size",
+#'   "arguments":{"corpus":"GERMAPARLMINI","subset":{"party":"SPD"}}}}',
+#'   tools = tools
+#' )
 mcp_arg_chr <- function(args, name, default = NULL, required = FALSE){
   value <- args[[name]]
   if (is.null(value)){
@@ -1253,6 +1333,8 @@ mcp_arg_chr <- function(args, name, default = NULL, required = FALSE){
   as.character(unlist(value))
 }
 
+#' @export
+#' @rdname mcp_helpers
 mcp_arg_lgl <- function(args, name, default){
   value <- args[[name]]
   if (is.null(value)) return(default)
@@ -1263,6 +1345,8 @@ mcp_arg_lgl <- function(args, name, default){
   value
 }
 
+#' @export
+#' @rdname mcp_helpers
 mcp_arg_int <- function(args, name, default, max = .Machine$integer.max){
   value <- args[[name]]
   if (is.null(value)) return(default)
@@ -1271,6 +1355,79 @@ mcp_arg_int <- function(args, name, default, max = .Machine$integer.max){
     stop(sprintf("argument '%s' needs to be a non-negative integer", name))
   }
   min(value, as.integer(max))
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_get_corpus <- function(args, corpora){
+  id <- mcp_arg_chr(args, "corpus", required = TRUE)
+  if (!id %in% corpora){
+    stop(sprintf(
+      "corpus '%s' not available - available corpora: %s",
+      id, paste(corpora, collapse = ", ")
+    ))
+  }
+  corpus(id)
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_get_object <- function(args, corpora, param = "subset", required = FALSE){
+  x <- mcp_get_corpus(args, corpora = corpora)
+  mcp_subcorpus(
+    x,
+    def = args[[param]],
+    regex = mcp_arg_lgl(args, "regex", default = FALSE),
+    required = required
+  )
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_schema_corpus <- function(corpora){
+  list(
+    type = "string", enum = as.list(corpora),
+    description = "ID of the corpus (upper case)."
+  )
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_schema_subset <- function(){
+  list(
+    type = "object",
+    description = paste(
+      "Restrict the analysis to a subcorpus. Keys are s-attributes (see",
+      "tool corpus_info), values are a string or an array of strings, e.g.",
+      '{"party": "SPD", "protocol_lp": ["18", "19"]}. Conditions for several',
+      "s-attributes are combined (AND). Values are matched exactly, unless",
+      "'regex' is true. Use tool s_attribute_values to look up values."
+    ),
+    additionalProperties = list(
+      anyOf = list(
+        list(type = "string"),
+        list(type = "array", items = list(type = "string"))
+      )
+    )
+  )
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_schema_regex <- function(){
+  list(
+    type = "boolean", default = FALSE,
+    description = "Whether values in 'subset' are regular expressions."
+  )
+}
+
+#' @export
+#' @rdname mcp_helpers
+mcp_schema_int <- function(default, min, max, description){
+  list(
+    type = "integer", default = default, minimum = min, maximum = max,
+    description = description
+  )
 }
 
 
@@ -1338,13 +1495,13 @@ mcp_http_server <- function(
     corpora = NULL, use = NULL,
     host = "127.0.0.1", port = 8080L, path = "/mcp",
     token = Sys.getenv("POLMINER_MCP_TOKEN"), origins = NULL,
-    verbose = TRUE
+    verbose = TRUE, tools = NULL
 ){
   if (!requireNamespace("httpuv", quietly = TRUE)){
     stop("package 'httpuv' required, install it with install.packages('httpuv')")
   }
   corpora <- mcp_corpora(corpora = corpora, use = use)
-  tools <- mcp_tools(corpora = corpora)
+  tools <- mcp_resolve_tools(tools, corpora = corpora)
 
   if ((is.null(token) || !nzchar(token)) && !host %in% c("127.0.0.1", "localhost", "::1")){
     cli_alert_warning(
