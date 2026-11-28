@@ -171,6 +171,7 @@ mcp_process <- function(message, tools, verbose = FALSE){
 #'   tool (`fn`).
 #' @export mcp_tools
 #' @rdname mcp_server
+#' @importFrom RcppCWB corpus_property
 mcp_tools <- function(corpora){
   # Counts for whole corpora are expensive for large corpora (such as
   # GERMAPARL2) and are kept for the lifetime of the server.
@@ -363,7 +364,10 @@ mcp_tools <- function(corpora){
           name = slot(x, "name"),
           size = size(x),
           encoding = slot(x, "encoding"),
-          version = registry_property(x, "version"),
+          version = corpus_property(
+            slot(x, "corpus"), registry = slot(x, "registry_dir"),
+            property = "version"
+          ),
           p_attributes = I(p_attributes(x)),
           s_attributes = data.frame(
             s_attribute = s_attrs,

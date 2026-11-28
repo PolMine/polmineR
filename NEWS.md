@@ -1,4 +1,4 @@
-# polmineR v0.8.9.9001-9033
+# polmineR v0.8.9.9001-9048
 
 * The `show()` method for `corpus` objects (and subcorpora) reports the full
 name and the version of the corpus from the registry file ("not available" if
