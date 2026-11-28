@@ -11,7 +11,8 @@ mcp_server(
   use = NULL,
   verbose = TRUE,
   input = file("stdin"),
-  output = stdout()
+  output = stdout(),
+  tools = NULL
 )
 
 mcp_process(message, tools, verbose = FALSE)
@@ -34,9 +35,9 @@ stderr).}
 \item{output}{A connection to write JSON-RPC messages to. Defaults to
 stdout.}
 
-\item{message}{A length-one \code{character} vector with a JSON-RPC message.}
-
 \item{tools}{A \code{list} of tools, as returned by \code{mcp_tools()}.}
+
+\item{message}{A length-one \code{character} vector with a JSON-RPC message.}
 }
 \value{
 Called for its side effect. Returns \code{NULL} invisibly when the input
@@ -106,6 +107,14 @@ corpora loaded with \code{\link[=use]{use()}}.
 To offer the tools to clients on other machines, use \code{\link[=mcp_http_server]{mcp_http_server()}}
 (HTTP transport) instead.
 
+Other packages can offer further tools (e.g. semantic search with
+polmineR.semantic): Pass the tools of polmineR and the additional tools
+with argument \code{tools}. A tool is a \code{list} with the name, the description,
+the JSON Schema of the input (\code{inputSchema}) and the function implementing
+the tool (\code{fn}), which is called with the arguments of the call (a \code{list})
+and returns an object that can be serialized as JSON. The helpers in
+\link{mcp_helpers} check arguments as the tools of polmineR do.
+
 \code{mcp_process()} processes a single JSON-RPC message and returns the
 JSON-RPC response as a length-one \code{character} vector, or \code{NULL} for
 notifications. It is the worker of \code{mcp_server()} and can be used to test
@@ -120,6 +129,12 @@ tool (\code{fn}).
 \dontrun{
 # Run in a terminal or from an MCP client
 mcp_server(corpora = c("GERMAPARLMINI", "GERMAPARL2"))
+
+# The tools of polmineR and tools of another package
+mcp_server(
+  corpora = "GERMAPARL2",
+  tools = function(corpora) c(mcp_tools(corpora), my_tools(corpora))
+)
 }
 tools <- mcp_tools(corpora = "GERMAPARLMINI")
 mcp_process(

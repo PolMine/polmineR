@@ -1,5 +1,13 @@
-# polmineR v0.8.9.9001-9048
+# polmineR v0.8.9.9001-9049
 
+* `mcp_server()` and `mcp_http_server()` have a new argument `tools`, so that
+other packages can add tools to the tools of polmineR (a list of tools, or a
+function of the corpora offered). The helpers the tools of polmineR use to check
+arguments and to describe them (`mcp_arg_chr()`, `mcp_arg_lgl()`,
+`mcp_arg_int()`, `mcp_get_corpus()`, `mcp_get_object()`, `mcp_subcorpus()`,
+`mcp_schema_corpus()`, `mcp_schema_subset()`, `mcp_schema_regex()`,
+`mcp_schema_int()`) are exported (see `?mcp_helpers`), so that added tools
+behave consistently. #307
 * The `show()` method for `corpus` objects (and subcorpora) reports the full
 name and the version of the corpus from the registry file ("not available" if
 they are not stated). The corpus is labelled "corpus ID" (previously "corpus").

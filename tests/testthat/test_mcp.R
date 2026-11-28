@@ -455,3 +455,91 @@ test_that("mcp http handler", {
   handler_open <- polmineR:::mcp_http_handler(tools = tools, token = "")
   expect_identical(handler_open(req(ping))[["status"]], 200L)
 })
+
+
+# A tool of another package, implemented with the helpers of polmineR.
+size_tool <- function(corpora){
+  list(
+    name = "size",
+    description = "Size of a corpus or subcorpus (number of tokens).",
+    inputSchema = list(
+      type = "object",
+      properties = list(
+        corpus = mcp_schema_corpus(corpora),
+        subset = mcp_schema_subset(),
+        regex = mcp_schema_regex(),
+        max = mcp_schema_int(100L, 1L, 1000L, "Unused.")
+      ),
+      required = list("corpus")
+    ),
+    fn = function(args){
+      x <- mcp_get_object(args, corpora = corpora)
+      list(size = size(x), max = mcp_arg_int(args, "max", default = 100L, max = 1000L))
+    }
+  )
+}
+
+test_that("mcp helpers check arguments as the tools of polmineR", {
+  expect_identical(mcp_arg_chr(list(a = list("x", "y")), "a"), c("x", "y"))
+  expect_identical(mcp_arg_chr(list(), "a", default = "z"), "z")
+  expect_error(mcp_arg_chr(list(), "a", required = TRUE), "required")
+  expect_true(mcp_arg_lgl(list(a = TRUE), "a", default = FALSE))
+  expect_error(mcp_arg_lgl(list(a = "maybe"), "a", default = FALSE), "true or false")
+  expect_identical(mcp_arg_int(list(a = 5000L), "a", default = 1L, max = 100L), 100L)
+  expect_error(mcp_arg_int(list(a = -1L), "a", default = 1L), "non-negative")
+
+  expect_s4_class(mcp_get_corpus(list(corpus = "GERMAPARLMINI"), corpora = "GERMAPARLMINI"), "corpus")
+  expect_error(mcp_get_corpus(list(corpus = "REUTERS"), corpora = "GERMAPARLMINI"), "not available")
+  spd <- mcp_get_object(list(corpus = "GERMAPARLMINI", subset = list(party = "SPD")), corpora = "GERMAPARLMINI")
+  expect_identical(size(spd), size(subset(corpus("GERMAPARLMINI"), party == "SPD")))
+  expect_identical(mcp_schema_corpus("GERMAPARLMINI")[["enum"]], list("GERMAPARLMINI"))
+  # the tools of polmineR use the same schema
+  expect_identical(tools[["kwic"]][["inputSchema"]][["properties"]][["subset"]], mcp_schema_subset())
+})
+
+test_that("tools of other packages can be added to the tools of polmineR", {
+  extended <- c(mcp_tools("GERMAPARLMINI"), list(size_tool("GERMAPARLMINI")))
+  y <- mcp_call("size", list(corpus = "GERMAPARLMINI", subset = list(party = "SPD")), tool_list = extended)
+  expect_identical(y[["size"]], size(subset(corpus("GERMAPARLMINI"), party == "SPD")))
+  # errors are reported to the model
+  expect_s3_class(
+    mcp_call("size", list(corpus = "GERMAPARLMINI", subset = list(party = "XYZ")), tool_list = extended),
+    "mcp_error"
+  )
+
+  # tools/list includes the tool
+  listed <- jsonlite::fromJSON(mcp_process('{"jsonrpc":"2.0","id":1,"method":"tools/list"}', tools = extended))
+  expect_true("size" %in% listed[["result"]][["tools"]][["name"]])
+})
+
+test_that("mcp_server offers the tools given by argument 'tools'", {
+  request <- '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"size","arguments":{"corpus":"GERMAPARLMINI"}}}'
+  run <- function(tools){
+    output_file <- tempfile()
+    output <- file(output_file, open = "w")
+    mcp_server(
+      corpora = "GERMAPARLMINI", verbose = FALSE, tools = tools,
+      input = textConnection(request), output = output
+    )
+    close(output)
+    result <- jsonlite::fromJSON(readLines(output_file, encoding = "UTF-8"))[["result"]]
+    jsonlite::fromJSON(result[["content"]][["text"]])
+  }
+  n <- size(corpus("GERMAPARLMINI"))
+  # a list of tools, and a function of the corpora offered
+  expect_identical(run(c(mcp_tools("GERMAPARLMINI"), list(size_tool("GERMAPARLMINI"))))[["size"]], n)
+  expect_identical(run(function(corpora) c(mcp_tools(corpora), list(size_tool(corpora))))[["size"]], n)
+})
+
+test_that("tools are checked when a server starts", {
+  resolve <- polmineR:::mcp_resolve_tools
+  expect_identical(names(resolve(NULL, corpora = "GERMAPARLMINI")), names(tools))
+  expect_error(resolve(list(), corpora = "GERMAPARLMINI"), "non-empty")
+  expect_error(resolve(c(tools, list(tools[["kwic"]])), corpora = "GERMAPARLMINI"), "unique: kwic")
+  bad <- size_tool("GERMAPARLMINI")
+  bad[["fn"]] <- NULL
+  expect_error(resolve(list(bad), corpora = "GERMAPARLMINI"), "'size' needs a function")
+  bad <- size_tool("GERMAPARLMINI")
+  bad[["description"]] <- NULL
+  expect_error(resolve(list(bad), corpora = "GERMAPARLMINI"), "needs a description")
+})
